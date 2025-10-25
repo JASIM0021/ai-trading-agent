@@ -40,15 +40,39 @@ See the full [Architecture Documentation](docs/ARCHITECTURE.md) for subsystems, 
 Populate `.env` (use `.env.example` as reference):
 - TAAPI_API_KEY
 - HYPERLIQUID_PRIVATE_KEY (or LIGHTER_PRIVATE_KEY)
-- OPENROUTER_API_KEY
-- LLM_MODEL 
-- Optional: OPENROUTER_BASE_URL (`https://openrouter.ai/api/v1`), OPENROUTER_REFERER, OPENROUTER_APP_TITLE
+- AI_PROVIDER (choose: "openai", "gemini", or "openrouter")
+- API key for your chosen provider:
+  - OPENAI_API_KEY (if using OpenAI)
+  - GEMINI_API_KEY (if using Gemini)
+  - OPENROUTER_API_KEY (if using OpenRouter)
+- LLM_MODEL (model name for your chosen provider)
+- Optional OpenRouter settings: OPENROUTER_BASE_URL, OPENROUTER_REFERER, OPENROUTER_APP_TITLE
 
-### Obtaining API Keys
+### AI Provider Configuration
+
+The agent supports three AI providers. Choose one by setting `AI_PROVIDER` in your `.env` file:
+
+#### OpenAI (`AI_PROVIDER="openai"`)
+- **OPENAI_API_KEY**: Get from [OpenAI Platform](https://platform.openai.com/api-keys)
+- **LLM_MODEL**: Use models like `gpt-4o`, `gpt-4`, `gpt-3.5-turbo`
+- ✅ Supports: Function calling, structured output
+- 💰 Cost: Premium pricing, high quality
+
+#### Gemini (`AI_PROVIDER="gemini"`)
+- **GEMINI_API_KEY**: Get from [Google AI Studio](https://makersuite.google.com/app/apikey)
+- **LLM_MODEL**: Use models like `gemini-1.5-pro`, `gemini-1.5-flash`
+- ✅ Supports: Function calling, structured output
+- 💰 Cost: Competitive pricing, good quality
+
+#### OpenRouter (`AI_PROVIDER="openrouter"`)
+- **OPENROUTER_API_KEY**: Get from [OpenRouter.ai](https://openrouter.ai/)
+- **LLM_MODEL**: Choose from [200+ models](https://openrouter.ai/models) like `x-ai/grok-4`, `anthropic/claude-3-sonnet`
+- ✅ Supports: Function calling, structured output (model-dependent)
+- 💰 Cost: Varies by model, access to many providers
+
+### Other Required API Keys
 - **TAAPI_API_KEY**: Sign up at [TAAPI.io](https://taapi.io/) and generate an API key from your dashboard.
 - **HYPERLIQUID_PRIVATE_KEY**: Generate an Ethereum-compatible private key for Hyperliquid. Use tools like MetaMask or `eth_account` library. For security, never share this key.
-- **OPENROUTER_API_KEY**: Create an account at [OpenRouter.ai](https://openrouter.ai/), then generate an API key in your account settings.
-- **LLM_MODEL**: No key needed; specify a model name like "x-ai/grok-4" (see OpenRouter models list).
 
 ## Usage
 1. `pip install -e .`

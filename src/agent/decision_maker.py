@@ -1,21 +1,26 @@
 import requests
 from src.config_loader import CONFIG
 from src.indicators.taapi_client import TAAPIClient
+from src.providers import ProviderFactory, BaseAIProvider
 import json
 import logging
 from datetime import datetime
 
 class TradingAgent:
     def __init__(self):
+        # Initialize AI provider based on configuration
+        self.provider: BaseAIProvider = ProviderFactory.create_provider(CONFIG)
         self.model = CONFIG["llm_model"]
-        self.api_key = CONFIG["openrouter_api_key"]
-        base = CONFIG["openrouter_base_url"]
-        self.base_url = f"{base}/chat/completions"
-        self.referer = CONFIG.get("openrouter_referer")
-        self.app_title = CONFIG.get("openrouter_app_title")
         self.taapi = TAAPIClient()
         # Fast/cheap sanitizer model to normalize outputs on parse failures
         self.sanitize_model = CONFIG.get("sanitize_model") or "openai/gpt-5"
+
+        # Validate provider configuration
+        is_valid, error_msg = self.provider.validate_config()
+        if not is_valid:
+            raise ValueError(f"Provider configuration error: {error_msg}")
+
+        logging.info(f"Initialized {self.provider.get_provider_name()} provider with model: {self.model}")
 
     def decide_trade(self, assets, context):
         """Decide for multiple assets in one call. Returns list of dicts."""
@@ -93,31 +98,36 @@ class TradingAgent:
             },
         }]
 
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-        }
-        if self.referer:
-            headers["HTTP-Referer"] = self.referer
-        if self.app_title:
-            headers["X-Title"] = self.app_title
-
-        def _post(payload):
-            # Log the full request payload for debugging
-            logging.info(f"Sending request to OpenRouter (model: {payload.get('model')})")
+        def _make_provider_request(messages, tools=None, response_format=None, **kwargs):
+            """Make a request using the configured AI provider."""
+            # Log the request for debugging
+            logging.info(f"Sending request to {self.provider.get_provider_name()} (model: {self.model})")
             with open("llm_requests.log", "a") as f:
                 f.write(f"\n\n=== {datetime.now()} ===\n")
-                f.write(f"Model: {payload.get('model')}\n")
-                f.write(f"Headers: {json.dumps({k: v for k, v in headers.items() if k != 'Authorization'})}\n")
-                f.write(f"Payload:\n{json.dumps(payload, indent=2)}\n")
-            resp = requests.post(self.base_url, headers=headers, json=payload, timeout=60)
-            logging.info(f"Received response from OpenRouter (status: {resp.status_code})")
-            if resp.status_code != 200:
-                logging.error(f"OpenRouter error: {resp.status_code} - {resp.text}")
+                f.write(f"Provider: {self.provider.get_provider_name()}\n")
+                f.write(f"Model: {self.model}\n")
+                f.write(f"Messages: {json.dumps(messages, indent=2)}\n")
+                if tools:
+                    f.write(f"Tools: {json.dumps(tools, indent=2)}\n")
+                if response_format:
+                    f.write(f"Response Format: {json.dumps(response_format, indent=2)}\n")
+
+            try:
+                response = self.provider.make_chat_request(
+                    messages=messages,
+                    tools=tools,
+                    response_format=response_format,
+                    **kwargs
+                )
+                logging.info(f"Received response from {self.provider.get_provider_name()}")
                 with open("llm_requests.log", "a") as f:
-                    f.write(f"ERROR Response: {resp.status_code} - {resp.text}\n")
-            resp.raise_for_status()
-            return resp.json()
+                    f.write(f"SUCCESS Response received\n")
+                return response
+            except Exception as e:
+                logging.error(f"{self.provider.get_provider_name()} error: {str(e)}")
+                with open("llm_requests.log", "a") as f:
+                    f.write(f"ERROR Response: {str(e)}\n")
+                raise
 
         def _sanitize_to_array(raw_content: str, assets_list):
             """Use a fast model to coerce any content into the exact JSON array schema."""
@@ -147,26 +157,47 @@ class TradingAgent:
                     "required": ["trade_decisions"],
                     "additionalProperties": False,
                 }
-                payload = {
-                    "model": self.sanitize_model,
-                    "messages": [
-                        {"role": "system", "content": (
-                            "You are a strict JSON normalizer. Return ONLY a JSON array matching the provided JSON Schema. "
-                            "If input is wrapped or has prose/markdown, fix it. Do not add fields."
-                        )},
-                        {"role": "user", "content": raw_content},
-                    ],
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "trade_decisions",
-                            "strict": True,
-                            "schema": schema,
-                        },
+                messages = [
+                    {"role": "system", "content": (
+                        "You are a strict JSON normalizer. Return ONLY a JSON array matching the provided JSON Schema. "
+                        "If input is wrapped or has prose/markdown, fix it. Do not add fields."
+                    )},
+                    {"role": "user", "content": raw_content},
+                ]
+                response_format = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "trade_decisions",
+                        "strict": True,
+                        "schema": schema,
                     },
-                    "temperature": 0,
                 }
-                resp = _post(payload)
+                # Use a separate provider instance for sanitization if available
+                # Fallback to current provider if sanitize model is not available
+                try:
+                    # Try to create sanitize provider (usually OpenAI for structured output)
+                    sanitize_config = CONFIG.copy()
+                    sanitize_config["llm_model"] = self.sanitize_model
+                    if "openai/" in self.sanitize_model or "gpt-" in self.sanitize_model:
+                        sanitize_config["ai_provider"] = "openai"
+                    elif "gemini" in self.sanitize_model:
+                        sanitize_config["ai_provider"] = "gemini"
+                    else:
+                        sanitize_config["ai_provider"] = "openrouter"
+
+                    sanitize_provider = ProviderFactory.create_provider(sanitize_config)
+                    resp = sanitize_provider.make_chat_request(
+                        messages=messages,
+                        response_format=response_format if sanitize_provider.supports_structured_output() else None,
+                        temperature=0
+                    )
+                except:
+                    # Fallback to current provider
+                    resp = _make_provider_request(
+                        messages=messages,
+                        response_format=response_format if self.provider.supports_structured_output() else None,
+                        temperature=0
+                    )
                 msg = resp.get("choices", [{}])[0].get("message", {})
                 parsed = msg.get("parsed")
                 if isinstance(parsed, list):
@@ -233,9 +264,12 @@ class TradingAgent:
             }
 
         for _ in range(6):
-            data = {"model": self.model, "messages": messages}
-            if allow_structured:
-                data["response_format"] = {
+            # Prepare request parameters
+            response_format = None
+            request_tools = None
+
+            if allow_structured and self.provider.supports_structured_output():
+                response_format = {
                     "type": "json_schema",
                     "json_schema": {
                         "name": "trade_decisions",
@@ -243,29 +277,37 @@ class TradingAgent:
                         "schema": _build_schema(),
                     },
                 }
-            if allow_tools:
-                data["tools"] = tools
-                data["tool_choice"] = "auto"
+
+            if allow_tools and self.provider.supports_tools():
+                request_tools = tools
+
             try:
-                resp_json = _post(data)
-            except requests.HTTPError as e:
-                try:
-                    err = e.response.json()
-                except Exception:
-                    err = {}
-                raw = (err.get("error", {}).get("metadata", {}) or {}).get("raw", "")
-                provider = (err.get("error", {}).get("metadata", {}) or {}).get("provider_name", "")
-                if e.response.status_code == 422 and provider.lower().startswith("xai") and "deserialize" in raw.lower():
-                    logging.warning("xAI rejected tool schema; retrying without tools.")
-                    if allow_tools:
-                        allow_tools = False
-                        continue
-                # Provider may not support structured outputs / response_format
-                err_text = json.dumps(err)
-                if allow_structured and ("response_format" in err_text or "structured" in err_text or e.response.status_code in (400, 422)):
-                    logging.warning("Provider rejected structured outputs; retrying without response_format.")
+                resp_json = _make_provider_request(
+                    messages=messages,
+                    tools=request_tools,
+                    response_format=response_format
+                )
+            except (requests.HTTPError, Exception) as e:
+                # Handle provider-specific errors with fallback strategies
+                err_text = str(e)
+
+                # If tools are rejected, retry without tools
+                if allow_tools and any(keyword in err_text.lower() for keyword in [
+                    "tool", "function", "deserialize", "schema", "invalid tools"
+                ]):
+                    logging.warning(f"{self.provider.get_provider_name()} rejected tools; retrying without tools.")
+                    allow_tools = False
+                    continue
+
+                # If structured output is rejected, retry without response_format
+                if allow_structured and any(keyword in err_text.lower() for keyword in [
+                    "response_format", "structured", "json_schema", "format not supported"
+                ]) or (hasattr(e, 'response') and e.response.status_code in (400, 422)):
+                    logging.warning(f"{self.provider.get_provider_name()} rejected structured outputs; retrying without response_format.")
                     allow_structured = False
                     continue
+
+                # Re-raise if we can't handle the error
                 raise
 
             choice = resp_json["choices"][0]

@@ -1,0 +1,1 @@
+ python src/main.py --assets BTC ETH --interval 1h
